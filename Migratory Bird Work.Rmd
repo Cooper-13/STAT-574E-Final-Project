@@ -1,0 +1,51 @@
+---
+title: "Untitled"
+output: html_document
+date: "2026-11-25"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## R Markdown
+
+This is an R Markdown document. Markdown is a simple formatting syntax for authoring HTML, PDF, and MS Word documents. For more details on using R Markdown see <http://rmarkdown.rstudio.com>.
+
+When you click the **Knit** button a document will be generated that includes both content as well as the output of any embedded R code chunks within the document. You can embed an R code chunk like this:
+
+```{r code, warning = FALSE, message = FALSE}
+library(sf)
+library(dplyr)
+library(ggmap)
+library(ggplot2)
+library(spmodel)
+library(forcats)
+library(spatstat)
+
+migratory_bird_data = read.csv("C:/Users/Cooper/Downloads/Migratory Birds.csv") # read in data
+migratory_bird_data$Detection = as.Date(migratory_bird_data$Detection, "%m/%d/%Y") #convert to date
+migratory_bird_data$Strain = as.factor(migratory_bird_data$Strain)
+
+non_migratory_bird_data = read.csv("C:/Users/Cooper/Downloads/Non-Migratory Birds.csv") # read in data
+non_migratory_bird_data$Detection = as.Date(non_migratory_bird_data$Detection, "%m/%d/%Y") #convert to date
+non_migratory_bird_data$Strain = as.factor(non_migratory_bird_data$Strain)
+
+all_bird_data = read.csv("C:/Users/Cooper/Downloads/All Birds.csv") # read in data
+all_bird_data$Detection = as.Date(all_bird_data$Detection, "%m/%d/%Y") #convert to date
+all_bird_data$Strain = as.factor(all_bird_data$Strain)
+
+model_migratory <- glm(Strain ~ Detection * State, data = migratory_bird_data, family = "binomial")
+model_non_migratory <- glm(Strain ~ Detection * State , data = non_migratory_bird_data, family = "binomial")
+model_all <- glm(Strain ~ Detection * State * Migratory, data = all_bird_data, family = "binomial")
+
+#confint(model_migratory) # show confidence intervals
+#confint(model_non_migratory) # show confidence intervals
+#confint(model_all) # show confidence intervals
+
+
+print(AIC(model_migratory, k = 2)) #14030.65
+print(AIC(model_non_migratory, k = 2)) #3782.437
+print(AIC(model_all, k = 2)) #11520.13
+```
+
