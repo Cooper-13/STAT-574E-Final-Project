@@ -15,7 +15,7 @@ This is an R Markdown document. Markdown is a simple formatting syntax for autho
 When you click the **Knit** button a document will be generated that includes both content as well as the output of any embedded R code chunks within the document. You can embed an R code chunk like this:
 
 ```{r code, warning = FALSE, message = FALSE}
-
+#load in libraries
 library(sf)
 library(dplyr)
 library(ggmap)
@@ -23,26 +23,31 @@ library(ggplot2)
 library(spmodel)
 library(forcats)
 
-migratory_bird_data = read.csv("C:/Users/coopg/Downloads/STAT-574E-Final-Project/Migratory Birds.csv") # read in data
+migratory_bird_data = read.csv("./Migratory Birds.csv") # read in data
 migratory_bird_data$Collection = as.Date(migratory_bird_data$Collection, "%m/%d/%Y") #convert to date
-migratory_bird_data$Strain = as.factor(migratory_bird_data$Strain)
+migratory_bird_data$Strain = as.factor(migratory_bird_data$Strain) #convert to factor
+migratory_bird_data$Strain = fct_lump(migratory_bird_data$Strain, 1) # lump into two main strains
 
-non_migratory_bird_data = read.csv("C:/Users/coopg/Downloads/STAT-574E-Final-Project/Non-Migratory Birds.csv") # read in data
+non_migratory_bird_data = read.csv("./Non-Migratory Birds.csv") # read in data
 non_migratory_bird_data$Collection = as.Date(non_migratory_bird_data$Collection, "%m/%d/%Y") #convert to date
-non_migratory_bird_data$Strain = as.factor(non_migratory_bird_data$Strain)
+non_migratory_bird_data$Strain = as.factor(non_migratory_bird_data$Strain) #convert to factor
+non_migratory_bird_data$Strain = fct_lump(non_migratory_bird_data$Strain, 1) # lump into two main strains
 
-all_bird_data = read.csv("C:/Users/coopg/Downloads/STAT-574E-Final-Project/All Birds.csv") # read in data
+all_bird_data = read.csv("./All Birds.csv") # read in data
 all_bird_data$Collection = as.Date(all_bird_data$Collection, "%m/%d/%Y") #convert to date
-all_bird_data$Strain = as.factor(all_bird_data$Strain)
+all_bird_data$Strain = as.factor(all_bird_data$Strain) #convert to factor
+all_bird_data$Strain = fct_lump(all_bird_data$Strain, 1) # lump into two main strains
 
+
+#make three models
 model_migratory <- glm(Strain ~ Collection * State, data = migratory_bird_data, family = "binomial")
 model_non_migratory <- glm(Strain ~ Collection * State , data = non_migratory_bird_data, family = "binomial")
 model_all <- glm(Strain ~ Collection * State * Migratory, data = all_bird_data, family = "binomial")
 
-print(AIC(model_migratory, k = 2)) #14030.65
-print(AIC(model_non_migratory, k = 2)) #3782.437
-print(AIC(model_all, k = 2)) #11520.13
-
-summary(model_migratory, na.rm = TRUE)
+#print error terms + summarize
+print(AIC(model_migratory, k = 2))
+print(AIC(model_non_migratory, k = 2))
+print(AIC(model_all, k = 2))
+coef(summary(model_all))
 ```
 
