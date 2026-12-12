@@ -1,7 +1,7 @@
 ---
 title: "FinalPro574E"
 author: "Caroline Schwengler"
-date: "2026-11-10"
+date: "Fall 2026"
 output:
   pdf_document: default
   html_document: default
@@ -9,11 +9,6 @@ output:
 
 Since all of our questions required different information and formatting, I ended up making a data set for each question.
 We will want to use seasonal_monthly for our second research question. We could also use it for the first question but birds_monthy and birds_monthly_fam is probably preferable for that application. The season_strain data set should be used for the third research question. At this point, based on our outline I have only included the families in birds_monthly_fam if we have enough data/power for our analysis and it is found significant in the first question, I can pull it in for the others but for now I wanted to avoid too many bins
-
-TODO Are all strains present in bird data set and of interest (get Allison input)
-
-TODO Potentially change season breakdown to be bird seasons instead (get Cooper input)
-
 
 ## Cleaning and aggregating the data
 
@@ -23,13 +18,6 @@ head(mammals_orig)
 
 birds_orig <- read.csv("./hpai-wild-birds.csv")
 head(birds_orig)
-```
-
-Only three strains for the mammals but many more for birds, do some these mean the same and should be data cleaned? Can check if all of these still exist after filtering the birds to those 500+ cases
-
-```{r}
-unique(mammals_orig$HPAI.Strain)
-unique(birds_orig$HPAI.Strain)
 ```
 
 Family labels done by Allison
@@ -234,12 +222,36 @@ birds <- hpai_birds %>% filter(family %in% species500)
 mammals <- hpai_mammals %>% filter(Date.Collected <= as.Date("2026-08-31") & Date.Collected >= as.Date("2022-04-01"))
 ```
 
+```{r}
+library(ggplot2)
+library(forcats)
 
+mammal_counts <- mammals %>%
+  count(family, name = "Count") %>%
+  mutate(Class = "Mammals")
 
+bird_counts <- birds %>%
+  count(family, name = "Count") %>%
+  mutate(Class = "Birds")
+
+combined_counts <- bind_rows(mammal_counts, bird_counts)
+```
 
 ```{r}
-dim(birds)
-dim(mammals)
+ggplot(combined_counts,
+  aes(x = fct_reorder(family, Count), y = Count)) +
+  geom_col(fill = "steelblue") +
+  coord_flip() +
+  facet_wrap(~Class, scales = "free") +
+  labs(
+    title = "Animal Observations by Family",
+    x = "Family",
+    y = "Number of Observations") +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold"),
+    axis.text.y = element_text(size = 8),
+    strip.text = element_text(face = "bold", size = 12))
 ```
 
 
@@ -270,9 +282,22 @@ monthly_cases <-bird_monthly %>%
 #head(monthly_cases)
 ```
 
-There don't appear to be enough mammal cases for the monthly breakdown to work well. The seasonal aggregates work better but still may struggle to be informative
+There don't appear to be enough mammal cases for the monthly breakdown to work well. The seasonal aggregates work better but still may struggle to be informative.
 
-Can easily change the names or timing of the seasons to be more backed by existing bird migration expertise, if appropriate. 
+```{r}
+library(sf)
+
+county_shapes_model <- tigris::counties(cb = TRUE, year = 2020) %>%
+  filter(STATE_NAME %in% c(state.name, "District of Columbia")) %>%
+  st_transform(5070)  # Projected coordinate system
+
+county_coords <- county_shapes_model %>%
+  st_centroid() %>%
+  mutate(xcoord = st_coordinates(.)[, 1],ycoord = st_coordinates(.)[, 2]) %>%
+  st_drop_geometry() %>%
+  dplyr::select(STATE_NAME, NAME, xcoord, ycoord)
+
+```
 
 ```{r}
 seasonal_cases <- monthly_cases %>%
@@ -394,7 +419,6 @@ ggplot(map_data) +
 
 ## Q2a: When is the highest risk of spillover to mammals?
 
-
 ```{r}
 spatial_counties <- county_shapes %>%
   inner_join(monthly_cases, by = c("NAME" = "County", "STATE_NAME" = "State"), 
@@ -402,32 +426,240 @@ spatial_counties <- county_shapes %>%
 ```
 
 ```{r}
+library(MASS)
+
 # Model with no spatial correlation
-spillover_mod <- glm(m_cases ~ b_cases * year_month, data = monthly_cases, family = poisson)
-summary(spillover_mod)
+spillover_mod_pois <- glm(m_cases ~ b_cases, data = seasonal_cases, family = poisson)
+summary(spillover_mod_pois)
+
+dispersion_pois <- sum(residuals(spillover_mod_pois, type = "pearson")^2) / df.residual(spillover_mod_pois)
+dispersion_pois
+
+spillover_mod_nb <- glm.nb(m_cases ~ b_cases, data = seasonal_cases, start = coef(spillover_mod_pois))
+summary(spillover_mod_nb)
 ```
 
 Interaction between the month and the number of bird cases is significant. When this interaction is included, the month is not a significant predictor of the number of mammal cases.
 
-Could pre-compute the weight matrix so it isn't doing a grid search
-Backup use spglm, local = TRUE to treat county centroids as point data (shown in code cell below)\
-
-Below code cell takes a few minutes to run but works for a spatial model if we ignore time and treat the data as a point process using the county centroids instead of areal data as originally planned.
-
 ```{r}
-library(spmodel)
+# Non-spatial model diagnostics
 
-spillover_mod <- spglm(m_cases ~ b_cases, data = spatial_counties, family = poisson, local = TRUE) # * year_month
+sum(residuals(spillover_mod_nb, type = "pearson")^2) / df.residual(spillover_mod_nb)
+
+plot(spillover_mod_nb, which = 4) 
+```
+
+```{r, warning=FALSE}
+# Seasonal model with no spatial correlation
+pois_spillover <- glm(m_cases ~ b_cases * as.factor(Season) + as.factor(Year), data = seasonal_cases, family = poisson)
+spillover_mod <- glm.nb(m_cases ~ b_cases * as.factor(Season) + as.factor(Year), data = seasonal_cases, start = coef(pois_spillover))
 summary(spillover_mod)
 ```
 
-Below code cell takes a few minutes to run.
-
 ```{r}
-spillover_modx <- spglm(m_cases ~ b_cases * year_month, data = spatial_counties, family = poisson, local = TRUE) 
-summary(spillover_modx)
+pois_spillover2 <- glm(m_cases ~ b_cases + as.factor(Season) + as.factor(Year), data = seasonal_cases, family = poisson)
+spillover_mod2 <- glm.nb(m_cases ~ b_cases + as.factor(Season) + as.factor(Year), data = seasonal_cases, start = coef(pois_spillover2))
+summary(spillover_mod2)
 ```
 
-Using this simplification we are able to compute an initial spatio-temporal model. None of the coefficients are significant when the covariance type is assumed to be exponential. (Trying this same model with areal data took over an hour to run, now less than ten minutes)
+```{r}
+seasonal_spatial <- seasonal_cases %>%
+  left_join(county_coords, by = c("State" = "STATE_NAME", "County" = "NAME")) %>%
+  mutate(Season = factor(Season, levels = c("Spring", "Summer", "Fall", "Winter")), Year = as.factor(Year)) %>%
+  filter(!is.na(xcoord), !is.na(ycoord))
+```
 
 
+The number of bird cases is a significant predictor for the number of mammal cases.
+
+
+```{r}
+library(spmodel)
+spillover_mod_seasonal <- spglm(m_cases ~ b_cases * Season + Year, data = seasonal_spatial,
+  family = "poisson", xcoord = xcoord, ycoord = ycoord, local = TRUE, estmethod = "ml")
+
+summary(spillover_mod_seasonal)
+```
+
+
+```{r}
+spillover_mod_seasonal_red <- spglm(m_cases ~ b_cases + Season + Year,
+  data = seasonal_spatial, family = "poisson", xcoord = xcoord, ycoord = ycoord,
+  local = TRUE, estmethod = "ml")
+
+summary(spillover_mod_seasonal_red)
+```
+
+```{r}
+glance(spillover_mod_seasonal_red)
+```
+
+### Refitting monthly models with time lag
+
+```{r}
+county_keys <- monthly_cases %>% distinct(State, County)
+
+all_months <- seq(min(monthly_cases$year_month, na.rm = TRUE),
+  max(monthly_cases$year_month, na.rm = TRUE), by = "month")
+
+bird_lagged <- bird_monthly %>%
+  transmute(State, County, year_month = year_month %m+% months(1), b_cases_lag1 = b_cases)
+
+monthly_lagged <- monthly_cases %>%
+  left_join(bird_lagged, by = c("State", "County", "year_month")) %>%
+  mutate(b_cases_lag1 = coalesce(b_cases_lag1, 0L)) %>%
+  filter(year_month > min(monthly_cases$year_month))
+```
+
+```{r}
+spillover_mod_monthly_lag <- glm(m_cases ~ b_cases * year_month + b_cases_lag1,
+  data = monthly_lagged, family = poisson)
+
+spillover_monthly_lag <- glm(m_cases ~ b_cases_lag1 * year_month, 
+                             data = monthly_lagged, family = "poisson")
+
+AIC(spillover_mod_monthly_lag, spillover_monthly_lag)
+
+summary(spillover_mod_monthly_lag)
+```
+
+The model containing the monthly lag as well as the original time has a lower AIC than the model without. In this non-spatial model with lag the lag is a significant predictor as is the month but bird cases and the interaction between bird cases and month is not significant. A natural next step would be to remove this higher order interaction term.    
+
+```{r}
+spillover_mod_monthly_lag_red <- glm(m_cases ~ b_cases + year_month + b_cases_lag1,
+  data = monthly_lagged, family = poisson)
+
+AIC(spillover_mod_monthly_lag_red, spillover_mod_monthly_lag)
+
+summary(spillover_mod_monthly_lag_red)
+```
+
+The AIC for the reduced model is higher so I would still recommend proceeding with the full model in this case. However, due to the decrease in model complexity one could consider the trade-off relative to the use case and it also seems reasonable to prefer the less complex model in this case.
+
+### Fitting spatial models with lag
+
+```{r}
+spatial_lagged <- monthly_lagged %>%
+  left_join(county_coords, by = c("State" = "STATE_NAME", "County" = "NAME")) %>%
+  filter(!is.na(xcoord), !is.na(ycoord))
+```
+
+
+```{r}
+spglm_original <- spglm(m_cases ~ b_cases, data = spatial_lagged, family = "poisson",
+  xcoord = xcoord, ycoord = ycoord, local = TRUE, estmethod = "ml")
+
+spglm_lagged <- spglm(m_cases ~ b_cases_lag1, data = spatial_lagged, family = "poisson",
+  xcoord = xcoord, ycoord = ycoord, local = TRUE, estmethod = "ml")
+
+AIC(spglm_original, spglm_lagged)
+```
+
+Above takes a few minutes to run. Here the AIC is actually higher for the lagged model when we include just the number of bird cases (lagged or not) as a predictor. We can also see below that bird cases is a significant predictor for the number of mammal cases but the lagged bird cases is not.
+
+```{r}
+summary(spglm_original)
+
+summary(spglm_lagged)
+```
+
+### Proper spatio-temporal models
+
+``` {r}
+library(spdep)
+library(spacetime)
+library(sp)
+library(spdep)
+library(mgcv)
+
+# Trying to use for more techniques that we have seen in the spatio-temporal space
+
+#Making our county centroids
+county_centroids <- county_shapes %>%
+  st_centroid() %>%
+  mutate(
+    lon = st_coordinates(geometry)[,1],
+    lat = st_coordinates(geometry)[,2]
+  ) %>%
+  st_drop_geometry() %>%
+  dplyr::select(STATE_NAME, NAME, lon, lat)
+
+#Modifying the dataframe here to do a couple things
+#We are adding our centroids, making the seasons numerical
+#We are also here adding our lagged cases
+model_df <- seasonal_cases %>%
+  inner_join(county_centroids, by = c("State" = "STATE_NAME", "County" = "NAME")) %>%
+  mutate(
+    Season = factor(Season, levels = c("Spring", "Summer", "Fall", "Winter")),
+    Season_num = as.numeric(Season),
+    log_b_cases = log(b_cases + 1)
+  ) %>%
+  group_by(State, County) %>%
+  arrange(Year, Season_num) %>%
+  mutate(log_b_cases_lag1 = lag(log_b_cases, default = 0)) %>%
+  ungroup()
+
+#Spatial Temporal Models
+#First is negative binomial ST GAM
+mod_gam_st <- gam(
+  m_cases ~ log_b_cases + Season + factor(Year) + 
+    te(lon, lat, Season_num, k = c(30, 4), bs = c("tp", "cc"), d = c(2, 1)),
+  family = nb(link = "log"),
+  data = model_df,
+  method = "REML"
+)
+
+#Next is Lagged Transmission Model
+#Same as before but adding the lagged cases
+mod_gam_lag <- gam(
+  m_cases ~ log_b_cases + log_b_cases_lag1 + Season + factor(Year) + 
+    te(lon, lat, Season_num, k = c(30, 4), bs = c("tp", "cc"), d = c(2, 1)),
+  family = nb(link = "log"),
+  data = model_df,
+  method = "REML"
+)
+
+summary(mod_gam_lag)
+AIC(mod_gam_st, mod_gam_lag)
+#Suggests the lagged model is better with a lower AIC
+#mod_gam_lag achieved an AIC score of 3330 compared with 3334 for mod_gam_st
+#Makes some biological sense given that there is likely to be a lag associated
+#with wild bird cases before it can amp up and spill over to mammals.
+
+#Making a map based on this, we then want a predicted risk of spillover
+model_df$pred_risk <- predict(mod_gam_lag, type = "response")
+
+#GGplot map of counties by spillover risk
+ggplot(spatial_counties %>% left_join(model_df, by = c("NAME"="County", "STATE_NAME"="State"))) +
+  geom_sf(aes(fill = pred_risk), color = NA) +
+  facet_wrap(~Season, ncol = 2) +
+  scale_fill_viridis_c(option = "plasma", name = "Predicted Spillover Risk") +
+  labs(title = "Spatio-Temporal Mammalian Spillover Risk by Season") +
+  theme_minimal()
+
+#GAM check to see whether the model fits well
+gam.check(mod_gam_lag)
+#Honestly, wouldn't say it fits that well, but we do our best. Best model we've
+#had for this mammalian spillover so far, but we must be missing our factors and
+#variables that are needed to made a solid model
+
+
+#Residual Moran's I test modifying then running
+model_df$resid_dev <- resid(mod_gam_lag, type = "deviance")
+county_resids <- model_df %>%
+  group_by(State, County) %>%
+  summarize(mean_resid = mean(resid_dev, na.rm = TRUE), .groups = "drop")
+
+spatial_eval <- spatial_counties %>%
+  mutate(county_id = paste(STATE_NAME, NAME, sep = "_")) %>%
+  left_join(county_resids, by = c("STATE_NAME" = "State", "NAME" = "County")) %>%
+  mutate(mean_resid = coalesce(mean_resid, 0))
+county_nb <- poly2nb(spatial_eval)
+county_listw <- nb2listw(county_nb, style = "W", zero.policy = TRUE)
+
+moran.test(spatial_eval$mean_resid, county_listw, zero.policy = TRUE)
+#Moran I statistic       Expectation          Variance 
+#     2.198202e-01     -1.887861e-04      3.041185e-05 
+#Moran I statistic of 0.22 suggests that cases are clustered, but not by much.
+
+```
