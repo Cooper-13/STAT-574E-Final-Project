@@ -1,0 +1,486 @@
+---
+title: 'Q3: Viral Strain'
+author: "Allyson Placko"
+date: "2026-12-01"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Q3 Viral Strain setup
+
+Packages, run me if you want to run any other sections of codes
+
+```{r library setup}
+library(dplyr)
+library(stringr)
+library(lubridate)
+library(tidyverse)
+library(tigris)
+library(sf)
+library(viridis)
+library(spmodel)
+library(spdep)
+library(spacetime)
+library(sp)
+library(mgcv)
+```
+
+This section comes from Caroline's code, used to get the data set up and formatted consistantly. You should only need to run this code if you have not run the spillover code
+
+```{r dataframe setup}
+#bring data in 
+mammals_orig <- read.csv("./hpai-mammals.csv")
+birds_orig <- read.csv("./hpai-wild-birds.csv")
+
+#formatting mostly for filtering purposes 
+hpai_mammals <- mammals_orig %>%
+  mutate(captive = str_detect(Species, "\\(captive\\)"),
+         species_clean = Species %>% str_remove("\\s*\\(captive\\)") %>%
+           str_squish() %>% str_to_lower())
+
+hpai_mammals <- hpai_mammals %>%
+  mutate(
+    group = case_when(
+      species_clean == "domestic cat" ~ "Domestic cat",
+      species_clean %in% c("bobcat", "mountain lion", "canada lynx", "eurasian lynx",
+                           "african lion", "amur leopard", "tiger", "amur tiger",
+                           "bengal tiger", "hybrid tiger", "geoffroy's cat", "serval",
+                           "savannah cat") ~ "Non-domestic felid",
+      species_clean %in% c("red fox", "gray fox", "arctic fox", "catalina island fox",
+                           "fox (unidentified)", "coyote") ~ "Canid",
+      species_clean %in% c("american black bear", "black bear", "grizzly bear",
+                           "kodiak bear", "polar bear") ~ "Bear",
+      species_clean %in% c("american mink", "american marten", "fisher", "ermine",
+                           "long-tailed weasel", "north american river otter") ~ "Mustelid",
+      species_clean %in% c("raccoon", "striped skunk", "skunk (unidentified)") ~ "Raccoon & skunk",
+      species_clean %in% c("bottlenose dolphin", "california sea lion", "grey seal",
+                           "harbor seal", "northern elephant seal", "sea otter") ~ "Marine mammal",
+      species_clean %in% c("house mouse", "deer mouse", "black rat", "norway rat",
+                           "prairie vole", "muskrat", "abert's squirrel",
+                           "eastern gray squirrel", "round-tailed ground squirrel",
+                           "thirteen-lined ground squirrel") ~ "Rodent",
+      species_clean == "desert cottontail" ~ "Lagomorph",
+      species_clean == "virginia opossum" ~ "Opossum",
+      TRUE ~ NA_character_
+    ),
+    family = case_when(
+      group %in% c("Domestic cat", "Non-domestic felid") ~ "Felidae",
+      group == "Canid" ~ "Canidae",
+      group == "Bear" ~ "Ursidae",
+      species_clean == "raccoon" ~ "Procyonidae",
+      species_clean %in% c("striped skunk", "skunk (unidentified)") ~ "Mephitidae",
+      species_clean %in% c("bottlenose dolphin") ~ "Delphinidae",
+      species_clean == "california sea lion" ~ "Otariidae",
+      species_clean %in% c("grey seal", "harbor seal", "northern elephant seal") ~ "Phocidae",
+      group == "Mustelid" | species_clean == "sea otter" ~ "Mustelidae",
+      species_clean %in% c("house mouse", "black rat", "norway rat") ~ "Muridae",
+      species_clean %in% c("deer mouse", "prairie vole", "muskrat") ~ "Cricetidae",
+      str_detect(species_clean, "squirrel") ~ "Sciuridae",
+      group == "Lagomorph" ~ "Leporidae",
+      group == "Opossum" ~ "Didelphidae",
+      TRUE ~ NA_character_
+    )
+  )
+hpai_birds <- birds_orig %>%
+  mutate(
+    species_clean = str_to_lower(str_squish(`Bird.Species`)),
+    unidentified  = str_detect(species_clean, "unidentified"),
+    
+    # exotic or domestic birds, probably zoo/farm/pet rather than wild migrants
+    likely_captive = species_clean %in% c(
+      "muscovy duck","african goose","peafowl (unidentified)","chilean flamingo",
+      "lesser flamingo","flamingo (unidentified)","greater rhea","rhea (unidentified)","emu",
+      "macaw (unidentified)","african gray parrot","lorikeet (unidentified)","kookaburra (unidentified)",
+      "african crowned crane","blue crane","king vulture","scarlet ibis","plush-crested jay",
+      "southern screamer","red-breasted goose","swan goose","baer's pochard","baikal teal",
+      "scaly-sided merganser","smew","egyptian goose","brazilian teal","puna teal","black swan",
+      "black-necked swan","dalmatian pelican","nene","whooper swan"),
+    
+    family = case_when(
+      species_clean %in% c("canada goose","black-bellied whistling duck","mallard","american black duck",
+                           "green-winged teal","blue-winged teal","northern shoveler","northern pintail",
+                           "muscovy duck","cinnamon teal","wood duck","trumpeter swan","redhead","gadwall",
+                           "mute swan","hooded merganser","common eider","snow goose","cackling goose",
+                           "greater white-fronted goose","bufflehead","ross's goose","swan (unidentified)",
+                           "common merganser","red-breasted merganser","surf scoter","tundra swan","brant",
+                           "goose (unidentified)","duck (unidentified)","african goose","american wigeon",
+                           "ring-necked duck","whooper swan","lesser scaup","canvasback",
+                           "mallard/black duck hybrid","ruddy duck","greater scaup","common goldeneye",
+                           "black scoter","white-winged scoter","mottled duck","red-breasted goose",
+                           "long-tailed duck","fulvous whistling-duck","merganser (unidentified)",
+                           "eider (unidentified)","teal (unidentified)","egyptian goose","brazilian teal",
+                           "puna teal","swan goose","scaly-sided merganser","smew","baer's pochard",
+                           "baikal teal","black swan","black-necked swan","nene",
+                           "wild hybrid duck (anatidae)") ~ "Anatidae",
+      species_clean %in% c("california gull","ring-billed gull","american herring gull",
+                           "great black-backed gull","caspian tern","glaucous gull","black-legged kittiwake",
+                           "common tern","western gull","gull (unidentified)","bonaparte's gull",
+                           "lesser black-backed gull","black skimmer","laughing gull","sabine's gull",
+                           "arctic tern","short-billed gull","thayer's gull","glaucous-winged gull",
+                           "royal tern","sandwich tern","forster's tern") ~ "Laridae",
+      species_clean == "parasitic jaeger" ~ "Stercorariidae",
+      species_clean %in% c("common murre","razorbill") ~ "Alcidae",
+      species_clean %in% c("red-tailed hawk","bald eagle","red-shouldered hawk","golden eagle",
+                           "cooper's hawk","swainson's hawk","sharp-shinned hawk","hawk (unidentified)",
+                           "rough-legged hawk","northern harrier","ferruginous hawk","harris's hawk",
+                           "broad-winged hawk","american goshawk","eagle (unidentified)") ~ "Accipitridae",
+      species_clean %in% c("turkey vulture","black vulture","vulture (unidentified)","king vulture",
+                           "california condor") ~ "Cathartidae",
+      species_clean %in% c("peregrine falcon","american kestrel","merlin","prairie falcon",
+                           "falcon (unidentified)","crested caracara") ~ "Falconidae",
+      species_clean == "osprey" ~ "Pandionidae",
+      species_clean %in% c("great horned owl","barred owl","snowy owl","owl (unidentified)",
+                           "eastern screech owl","long-eared owl","western screech owl","burrowing owl",
+                           "short-eared owl") ~ "Strigidae",
+      species_clean == "american barn owl" ~ "Tytonidae",
+      species_clean %in% c("american crow","common raven","fish crow","crow (unidentified)","blue jay",
+                           "magpie (unidentified)","black-billed magpie","plush-crested jay") ~ "Corvidae",
+      species_clean %in% c("eurasian collared dove","rock pigeon","mourning dove","white-winged dove",
+                           "pigeon (unidentified)") ~ "Columbidae",
+      species_clean %in% c("sandhill crane","whooping crane","african crowned crane","blue crane",
+                           "crane (unidentified)") ~ "Gruidae",
+      species_clean %in% c("american white pelican","pelican (unidentified)","brown pelican",
+                           "dalmatian pelican") ~ "Pelecanidae",
+      species_clean %in% c("brandt's cormorant","cormorant (unidentified)","double-crested cormorant",
+                           "neotropic cormorant") ~ "Phalacrocoracidae",
+      species_clean == "northern gannet" ~ "Sulidae",
+      species_clean %in% c("black-crowned night heron","little blue heron","great blue heron","snowy egret",
+                           "great egret","green heron","heron (unidentified)","western cattle-egret") ~ "Ardeidae",
+      species_clean %in% c("roseate spoonbill","white-faced ibis","glossy ibis","scarlet ibis") ~ "Threskiornithidae",
+      species_clean == "wood stork" ~ "Ciconiidae",
+      species_clean %in% c("eared grebe","pied-billed grebe","horned grebe","red-necked grebe",
+                           "western grebe") ~ "Podicipedidae",
+      species_clean %in% c("common loon","pacific loon") ~ "Gaviidae",
+      species_clean %in% c("short-tailed shearwater","northern fulmar") ~ "Procellariidae",
+      species_clean %in% c("dunlin","marbled godwit","red-necked phalarope","sanderling","western sandpiper",
+                           "greater yellowlegs","lesser yellowlegs","american woodcock","ruddy turnstone",
+                           "black turnstone","willet") ~ "Scolopacidae",
+      species_clean %in% c("killdeer","snowy plover","black-bellied plover") ~ "Charadriidae",
+      species_clean == "black-necked stilt" ~ "Recurvirostridae",
+      species_clean == "american coot" ~ "Rallidae",
+      species_clean %in% c("chilean flamingo","lesser flamingo","flamingo (unidentified)") ~ "Phoenicopteridae",
+      species_clean %in% c("wild turkey","greater sage grouse","ruffed grouse","ring-necked pheasant",
+                           "pheasant (unidentified)","peafowl (unidentified)") ~ "Phasianidae",
+      species_clean %in% c("gambel's quail","california quail") ~ "Odontophoridae",
+      species_clean == "house sparrow" ~ "Passeridae",
+      species_clean %in% c("savannah sparrow","lincoln's sparrow","song sparrow","dark-eyed junco",
+                           "white-crowned sparrow","lark sparrow") ~ "Passerellidae",
+      species_clean == "sparrow (unidentified)" ~ "Passeriformes (unid.)",
+      species_clean %in% c("western meadowlark","great-tailed grackle","common grackle","brewer's blackbird",
+                           "boat-tailed grackle","red-winged blackbird","grackle (unidentified)",
+                           "blackbird (unidentified)") ~ "Icteridae",
+      species_clean == "european starling" ~ "Sturnidae",
+      species_clean %in% c("bluebird (unidentified)","hermit thrush","american robin") ~ "Turdidae",
+      species_clean %in% c("finch (unidentified)","house finch") ~ "Fringillidae",
+      species_clean == "horned lark" ~ "Alaudidae",
+      species_clean %in% c("barn swallow","swallow (unidentified)","tree swallow") ~ "Hirundinidae",
+      species_clean %in% c("say's phoebe","western kingbird") ~ "Tyrannidae",
+      species_clean == "warbler (unidentified)" ~ "Parulidae",
+      species_clean == "lark bunting" ~ "Calcariidae",
+      species_clean == "summer tanager" ~ "Cardinalidae",
+      species_clean %in% c("macaw (unidentified)","african gray parrot") ~ "Psittacidae",
+      species_clean == "lorikeet (unidentified)" ~ "Psittaculidae",
+      species_clean == "kookaburra (unidentified)" ~ "Alcedinidae",
+      species_clean %in% c("greater rhea","rhea (unidentified)") ~ "Rheidae",
+      species_clean == "emu" ~ "Casuariidae",
+      species_clean == "southern screamer" ~ "Anhimidae",
+      TRUE ~ NA_character_
+    )
+  )
+
+#Date stuff
+hpai_mammals$Date.Collected <- as.Date(hpai_mammals$Date.Collected, format = "%m/%d/%Y")
+hpai_mammals$Date.Detected <- as.Date(hpai_mammals$Date.Detected, format = "%m/%d/%Y")
+
+hpai_birds <- hpai_birds %>%
+  mutate(Collection.Date = na_if(Collection.Date, "Unknown"),
+    Collection.Date = coalesce(Collection.Date, Date.Detected),
+    Collection.Date = as.Date(Collection.Date, format = "%m/%d/%Y"),
+    Date.Detected = as.Date(Date.Detected, format = "%m/%d/%Y"))
+
+hpai_birds <- hpai_birds %>% filter(Collection.Date >= as.Date("2022-04-01") & Collection.Date <= as.Date("2026-08-31")) %>% filter(County != "Unknown")
+
+species500 <- hpai_birds %>%
+  filter(WOAH.Classification == "Wild bird") %>%
+  count(family) %>%
+  filter(n > 500) %>%
+  pull(family)
+
+birds <- hpai_birds %>% filter(family %in% species500) 
+mammals <- hpai_mammals %>% filter(Date.Collected <= as.Date("2026-08-31") & Date.Collected >= as.Date("2022-04-01"))
+
+#data aggregation 
+m_month_strain <- mammals %>%
+  mutate(year_month = floor_date(Date.Collected, "month")) %>%
+  count(State, County, year_month, HPAI.Strain, name = "m_cases")
+
+b_month_strain <- birds %>%
+  mutate(year_month = floor_date(Collection.Date, "month")) %>%
+  count(State, County, year_month, HPAI.Strain, name = "b_cases")
+
+month_strain <- b_month_strain %>% 
+  full_join(m_month_strain, by = c("State", "County", "year_month", "HPAI.Strain")) %>%
+  mutate(b_cases = coalesce(b_cases, 0), m_cases = coalesce(m_cases, 0), total_cases = b_cases + m_cases)
+
+season_strain <- month_strain %>%
+  mutate(Year = year(year_month),
+    month_num = month(year_month),
+    Season = case_when(month_num %in% 3:5  ~ "Spring",
+      month_num %in% 6:8  ~ "Summer",
+      month_num %in% 9:11 ~ "Fall",
+      TRUE                ~ "Winter")) %>%
+  group_by(State, County, Year, Season, HPAI.Strain) %>%
+  summarise(total_cases = sum(total_cases, na.rm = TRUE),
+    b_cases = sum(b_cases, na.rm = TRUE),
+    m_cases = sum(m_cases, na.rm = TRUE), .groups = "drop")
+
+cases_annual <- season_strain %>%
+  group_by(State, County, Year) %>%
+  summarise(total_cases = sum(total_cases, na.rm = TRUE),
+    b_cases = sum(b_cases, na.rm = TRUE),
+    m_cases = sum(m_cases, na.rm = TRUE), .groups = "drop")
+
+```
+
+Make sure to run this chunk if you want any of the maps to show up right
+
+```{r plotting setup}
+county_shapes <- tigris::counties(cb = TRUE, year = 2020) 
+states_dc <- c(state.name, "District of Columbia")
+county_shapes <- county_shapes %>% filter(STATE_NAME %in% states_dc)
+county_shapes <- tigris::shift_geometry(county_shapes) # Need this so plots are centered and not too small
+county_shapes <- county_shapes %>% group_by(NAME, STATE_NAME) %>% summarize(.groups = "drop")
+county_shapes2 <- county_shapes %>% rename("County" = "NAME") %>% rename("State" = "STATE_NAME")
+spatial_counties <- county_shapes %>%
+  inner_join(month_strain, by = c("NAME" = "County", "STATE_NAME" = "State"))
+
+years <- sort(unique(cases_annual$Year))
+map_data <- purrr::map_dfr(years, function(y) {
+  county_shapes %>%
+    mutate(Year = y) %>%
+    left_join(cases_annual %>%
+        filter(Year == y) %>%
+        select(-Year), by = c("NAME" = "County", "STATE_NAME" = "State"))})
+
+```
+
+## Q3 Specific Data Formatting 
+
+As noted in Caroline' section, there is only 3 variants of HPAI strain, EA H5, EA H5N1 and EA/AM H5N1 in the mammal data. Since EA H5 could have any N antigen, the only real variation here is the origin (EA vs EA/AM). The reassorted strain (EA/AM) is the result of co-infection between 2 avian influenza viruses and create novel combinations of viral genes potentially opening the door for increased virulence in birds or mammals. 
+
+I'll start by grouping by origin.
+
+```{r Q3 Data processing}
+#create the new column with reassortment status
+season_strain_group <- season_strain %>%
+  mutate(
+    origin = case_when(
+      str_detect(HPAI.Strain, "^EA/AM") ~ "EA/AM",
+      str_detect(HPAI.Strain, "^EA")    ~ "EA"
+    )
+  ) %>%
+  group_by(State, County, Year, Season, origin) %>%
+  summarise(m_cases = sum(m_cases, na.rm = TRUE),
+            b_cases = sum(b_cases, na.rm = TRUE),
+            .groups = "drop")
+
+season_strain_model <- season_strain_group %>%
+  pivot_wider(names_from = origin, values_from = c(m_cases, b_cases),
+              names_sep = "_", values_fill = 0) %>%
+  mutate(mam_n = `m_cases_EA` + `m_cases_EA/AM`,
+         bird_n = `b_cases_EA` + `b_cases_EA/AM`,
+         log_b_AM = log1p(`b_cases_EA/AM`),
+         log_b_EA = log1p(b_cases_EA),
+         Year_c = Year - min(Year)) %>%
+  filter(mam_n > 0)
+
+season_strain_prediction <- season_strain_group %>%
+  pivot_wider(names_from = origin, values_from = c(m_cases, b_cases),
+              names_sep = "_", values_fill = 0) %>%
+  mutate(mam_n = `m_cases_EA` + `m_cases_EA/AM`,
+         bird_n = `b_cases_EA` + `b_cases_EA/AM`,
+         log_b_AM = log1p(`b_cases_EA/AM`),
+         log_b_EA = log1p(b_cases_EA),
+         Year_c = Year - min(Year))
+spatial_counties_strain <- county_shapes %>%
+  inner_join(season_strain_model, by = c("NAME" = "County", "STATE_NAME" = "State"))
+
+anti_join(season_strain_model, st_drop_geometry(county_shapes),
+          by = c("County" = "NAME", "State" = "STATE_NAME"))
+#operating under the assumption that if a mammal was found to be positive for avian influenza, chances are birds will be tested as well (which I don't think is that crazy of a possibility)
+
+#Spatial-temporal GAM stuff
+
+county_centroids <- county_shapes %>%
+  st_centroid() %>%
+  mutate(
+    lon = st_coordinates(geometry)[,1],
+    lat = st_coordinates(geometry)[,2]
+  ) %>%
+  st_drop_geometry() %>%
+  select(STATE_NAME, NAME, lon, lat)
+
+st_strain_season <- season_strain_model %>%
+  inner_join(county_centroids, by = c("State" = "STATE_NAME", "County" = "NAME")) %>%
+  mutate(
+    Season = factor(Season, levels = c("Spring", "Summer", "Fall", "Winter")),
+    Season_num = as.numeric(Season),
+  )
+```
+
+##Q3 Models
+I'll make 3 models, one with the no spatial effect, one with a spatial effect and one with a spatio-temporal effect. I will be using a binomial family for all of these since I am using a paired vector the mammals cases of both strains to get a weighed proportion for my response variable for all the models. Because of this I am using a binomial famuly for all models since the proportion is bounded between 0 and 1.
+
+I am also using the log transformation to limit trends arising from one or 2 specific outbreaks from driving the the results to heavily, it also showed a lower AIC when I compared models made with log vs raw counts.
+
+All 3 models showed similar trends, with more bird reassorted cases there is an increase in mammal reassorted cases and when there are more bird non-reassorted cases we see less reassorted cases. The non-spatial glm and the spatial temporal gam both showed the relationships between the bird strains and mammal strains as significant. They both also showed significant year and seasonal variation. The spatial glm showed no signficant effect of any variable.
+
+```{r models}
+strain_mod_season  <- glm(cbind(`m_cases_EA/AM`, `m_cases_EA`)~ log_b_AM + log_b_EA + Season + Year_c, data = spatial_counties_strain, family = binomial)
+summary(strain_mod_season)
+# see a significant positive relationship (est 0.69, which i will not try to interperate on case odds) between reassorted cases in birds and mammals and a significant negative relationship (-0.73) between non-reassorted cases in birds and reassorted
+
+spatial_strain_model <- spglm(cbind(`m_cases_EA/AM`, m_cases_EA) ~ log_b_AM + log_b_EA + Season + Year_c,family = binomial, data = spatial_counties_strain)
+summary(spatial_strain_model)
+# Overall no significant effects in this mode, has a partial sill= 2.9, nugget =6.6 and range of 7.4e05, no significant effect off either reassorted (0.42) or non reassorted (-0.34) bird caseson mammal, but the coefficent sign matches what was what was seen in the non-spatial model.
+
+model_log <- gam(
+  cbind(`m_cases_EA/AM`, `m_cases_EA`) ~ log_b_AM + log_b_EA + Season + Year_c +
+    s(lon, lat, k = 10) +
+    ti(lon, lat, Season_num, d = c(2, 1), bs = c("tp", "cc"), k = c(10, 4)),
+  family = binomial(),
+  data = st_strain_season,
+  knots = list(Season_num = c(0.5, 4.5)),
+  method = "REML"
+)
+summary(model_log)
+#Like the spatial model we see a significant positive relationship between bird reassorted cases (0.63) and mammal reassorted cases and a significant negative relationship between bird non-reassorted cases (-0.55) and mammal reassorted cases.
+
+AIC(strain_mod_season, spatial_strain_model, model_log) #st model looks the best at first glance at AIC
+
+st_strain_season$resid_dev_gam <- resid(model_log, type = "deviance")
+st_strain_season$resid_dev_spglm <- resid(spatial_strain_model, type = "deviance")
+st_strain_season$resid_dev_glm <- resid(strain_mod_season, type = "deviance")
+county_resids <- st_strain_season %>%
+  group_by(State, County) %>%
+  summarize(mean_resid_gam = mean(resid_dev_gam, na.rm = TRUE),
+            mean_resid_spglm = mean(resid_dev_spglm, na.rm = TRUE),
+            mean_resid_glm = mean(resid_dev_glm, na.rm = TRUE), .groups = "drop")
+
+spatial_eval <- spatial_counties %>%
+  mutate(county_id = paste(STATE_NAME, NAME, sep = "_")) %>%
+  left_join(county_resids, by = c("STATE_NAME" = "State", "NAME" = "County")))
+county_nb <- poly2nb(spatial_eval)
+county_listw <- nb2listw(county_nb, style = "W", zero.policy = TRUE)
+
+moran.test(spatial_eval$mean_resid_gam, county_listw, zero.policy = TRUE)
+moran.test(spatial_eval$mean_resid_glm, county_listw, zero.policy = TRUE)
+moran.test(spatial_eval$mean_resid_spglm, county_listw, zero.policy = TRUE)
+
+nrow(spatial_eval)
+n_distinct(paste(spatial_eval$STATE_NAME, spatial_eval$NAME))   # should equal nrow
+sum(spatial_eval$mean_resid_glm == 0, na.rm = TRUE)             # many exact zeros = filled
+nrow(county_shapes)
+n_distinct(county_shapes$STATE_NAME, county_shapes$NAME)
+
+# 2. One row per modeled county
+eval_sf <- county_shapes %>%
+  distinct(STATE_NAME, NAME, .keep_all = TRUE) %>%
+  inner_join(county_resids, by = c("STATE_NAME" = "State", "NAME" = "County"))
+
+nrow(eval_sf)                                    # should equal nrow(county_resids)
+n_distinct(eval_sf$STATE_NAME, eval_sf$NAME)
+nrow(county_resids)    # compare with 287
+```
+##Diagnostics
+The Spatial temporal gam is best, AIC is lower and monans I shows that there is no significant remaining spatial effect when it is used compared to a weak positive autocorrelation in the non spatial model.
+```{r diagnostic}
+AIC(strain_mod_season, spatial_strain_model, model_log) #st model looks the best at first glance at AIC
+spatial_counties_strain <- county_shapes %>%
+  inner_join(season_strain_model, by = c("NAME" = "County", "STATE_NAME" = "State"))
+
+
+st_strain_season$resid_dev_gam <- as.numeric(resid(model_log, type = "deviance"))
+spatial_counties_strain$resid_dev_spglm <- as.numeric(resid(spatial_strain_model, type = "deviance"))
+spatial_counties_strain$resid_dev_glm   <- as.numeric(resid(strain_mod_season, type = "deviance"))
+
+resids_gam <- st_strain_season %>%
+  group_by(State, County) %>%
+  summarize(mean_resid_gam = mean(resid_dev_gam, na.rm = TRUE), .groups = "drop")
+
+resids_glm_spglm <- spatial_counties_strain %>%
+  st_drop_geometry() %>%
+  group_by(State = STATE_NAME, County = NAME) %>%
+  summarize(mean_resid_glm   = mean(resid_dev_glm, na.rm = TRUE),
+            mean_resid_spglm = mean(resid_dev_spglm, na.rm = TRUE),
+            .groups = "drop")
+
+county_resids <- resids_gam %>%
+  inner_join(resids_glm_spglm, by = c("State", "County"))
+
+spatial_eval <- county_shapes %>%
+  mutate(county_id = paste(STATE_NAME, NAME, sep = "_")) %>%
+  inner_join(county_resids, by = c("STATE_NAME" = "State", "NAME" = "County"))
+
+nrow(spatial_eval)   # about 287 modeled counties
+
+coords <- st_coordinates(st_centroid(st_geometry(spatial_eval)))
+county_nb <- knn2nb(knearneigh(coords, k = 5))
+county_listw <- nb2listw(county_nb, style = "W")
+
+moran.test(spatial_eval$mean_resid_gam, county_listw)
+#Moran I statistic       Expectation          Variance 
+#      0.035508671      -0.003496503       0.001171977 
+moran.test(spatial_eval$mean_resid_glm, county_listw)
+#Moran I statistic standard deviate = 2.1013, p-value = 0.01781
+#Moran I statistic       Expectation          Variance 
+#      0.067606282      -0.003496503       0.001144949 
+
+moran.test(spatial_eval$mean_resid_spglm, county_listw)
+#Moran I statistic standard deviate = -0.19184, p-value = 0.5761
+#Moran I statistic       Expectation          Variance 
+#     -0.010084070      -0.003496503       0.001179155
+
+gam.check(model_log)
+
+```
+## Where will there be hot spots of reassortment in 2027?
+
+```{r prediction}
+st_strain_pred <- season_strain_prediction %>%
+  inner_join(county_centroids, by = c("State" = "STATE_NAME", "County" = "NAME")) %>%
+  mutate(
+    Season = factor(Season, levels = c("Spring", "Summer", "Fall", "Winter")),
+    Season_num = as.numeric(Season))
+bird_ref <- st_strain_pred %>%
+  st_drop_geometry() %>%
+  group_by(State, County, Season, lon, lat) %>%
+  summarise(log_b_AM = mean(log_b_AM, na.rm = TRUE),
+            log_b_EA = mean(log_b_EA, na.rm = TRUE), .groups = "drop")
+
+pred_grid <- crossing(county_shapes2,
+                      Season = factor(c("Spring", "Summer", "Fall", "Winter"),
+                                      levels = c("Spring", "Summer", "Fall", "Winter"))) %>%
+  mutate(Season_num = as.numeric(Season),
+         Year_c = 5) %>%    #for 2027                  
+  left_join(bird_ref, c("State", "County", "Season"))
+pred_grid$pred_propAM <- predict(model_log, newdata = pred_grid, type = "response")
+
+map_df <- spatial_counties %>%
+  left_join(pred_grid, by = c("NAME" = "County", "STATE_NAME" = "State"))
+
+ggplot(map_df) +
+  geom_sf(aes(fill = pred_propAM), color = NA) +
+  facet_wrap(~Season, ncol = 2) +
+  scale_fill_viridis_c(option = "plasma", name = "Predicted prop.\nmammal EA/AM",
+                       limits = c(0, 1), na.value = "grey90") +
+  labs(title = "Predicted Proportion of Mammal Cases with EA/AM by Season for 2027",
+       subtitle = "Year_c = 5; grey = no prediction available") +
+  theme_minimal()
+
+```
+
+
